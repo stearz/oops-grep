@@ -4,19 +4,49 @@
 
 A small Go CLI for developers and platform engineers, built to accompany the talk *Risikomanagement – Der Weg zur evolutionären IT (Detection & Reaction statt nur Prevention)*. The useful question is not just “How do we stop a credential getting here?” It’s also “How quickly would we notice, and what would we do about it?”
 
-## Quick start
+## Get started
 
-From the repository directory, run the home hotspot scan with Go 1.25 or newer.
+### Download and run
+
+1. Open [GitHub Releases](https://github.com/stearz/oops-grep/releases), sign in with an account that can access this repository, and open the latest release.
+2. Under **Assets**, download the archive for your system. Choose `arm64` for Apple Silicon Macs or another ARM64 device. Choose `amd64` for Intel Macs and most Windows or Linux PCs with Intel or AMD processors.
+3. Extract the archive. Open a terminal in the folder containing the extracted program. On Windows, open that folder in File Explorer, type `powershell` in the address bar, and press Enter. On macOS or Linux, open Terminal, type `cd ` with a space, drag the extracted folder into Terminal, then press Enter.
+4. Run the command for your system. The first run checks common places in your home folder.
+
+**Windows (PowerShell)**
+
+```powershell
+.\oops-grep.exe
+```
+
+**macOS or Linux**
+
+```sh
+chmod +x ./oops-grep
+./oops-grep
+```
+
+To scan one project folder, add `--project-only --path` and the folder’s path in quotes. In the example below, replace `./my-project` with the folder you want to scan.
+
+```sh
+./oops-grep --project-only --path "./my-project"
+```
+
+On Windows, start the same command with `.\oops-grep.exe`.
+
+### Run from source
+
+Install [Go](https://go.dev/dl/) 1.25 or newer. On the repository page, choose **Code → Download ZIP** and extract it, or use `git clone` if you already have Git. Open a terminal in the folder containing `go.mod` and run:
 
 ```sh
 go run .
 ```
 
-To scan just a project, pass its directory to `--path`.
+To build an executable you can reuse, run `go build .` in the same folder. It creates `oops-grep` on macOS and Linux, or `oops-grep.exe` on Windows.
 
-```sh
-go run . --project-only --path ./my-project
-```
+### Read the report
+
+Each finding shows the file, line, and a suggested next step. Start with **HIGH** entries. The stars hide the value, so you can locate the finding without copying the credential. Check whether it is a real credential before taking action.
 
 A scan with a finding prints a report like this:
 
@@ -32,17 +62,6 @@ Findings
 Next steps
   https://github.com/stearz/oops-grep#next-steps
 ```
-
-### Build a reusable binary
-
-The module has no third-party dependencies and does not need a package registry. Use an up-to-date patch release of Go.
-
-```sh
-GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go build -o oops-grep .
-./oops-grep --help
-```
-
-On Windows, use `go build -o oops-grep.exe .`.
 
 Paths are relative to home (`~/`) or the `--path` root (`<project>/`); lines start at 1. The text report groups findings by file, with higher-risk files first. The JSON report lists findings separately, ordered by risk, path, and line number, and includes scan counts and the next-steps link. For partial scans, `scan_issues` contains relative paths and reason codes such as `not_found` and `file_too_large`. The scanner silently skips files and directories that the current user lacks permission to access. These skips do not affect the issue count or exit code. A completed scan returns `0`, including when it reports findings. Use `--fail-on-findings` to return `1` when a completed scan finds potential credentials. Argument errors, output errors, and partial scans return `2`. Go itself prints `exit status N` on stderr when a program run with `go run` returns a nonzero code. Use the binary when a script needs the exact code.
 
