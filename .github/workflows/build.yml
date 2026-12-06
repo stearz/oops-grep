@@ -1,0 +1,101 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOPROXY: 'off'
+  GOSUMDB: 'off'
+
+jobs:
+  test:
+    name: Test (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - run: go test ./...
+
+  build:
+    name: Build archives
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Package Windows, Linux and macOS binaries
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p dist
+          for os in windows linux darwin; do
+            for arch in amd64 arm64; do
+              stage="$(mktemp -d)"
+              case "$os" in
+                windows) binary=oops-grep.exe; platform=windows ;;
+                darwin) binary=oops-grep; platform=macos ;;
+                linux) binary=oops-grep; platform=linux ;;
+              esac
+              archive="$PWD/dist/oops-grep-$platform-$arch"
+              GOOS="$os" GOARCH="$arch" go build -trimpath -o "$stage/$binary" .
+              cp LICENSE "$stage/"
+              if [[ "$os" == windows ]]; then
+                (cd "$stage" && zip -q "$archive.zip" "$binary" LICENSE)
+              else
+                tar -czf "$archive.tar.gz" -C "$stage" "$binary" LICENSE
+              fi
+              rm -r "$stage"
+            done
+          done
+          (cd dist && sha256sum oops-grep-* > SHA256SUMS)
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: oops-grep-builds
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release Please
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: oops-grep-builds
+          path: dist
+      - uses: googleapis/release-please-action@16a9c90856f42705d54a6fda1823352bdc62cf38 # v4.4.0
+        id: release
+      - name: Attach binaries and checksums
+        if: steps.release.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag_name }}
+        run: gh release upload "$RELEASE_TAG" dist/*.tar.gz dist/*.zip dist/SHA256SUMS
