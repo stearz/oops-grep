@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -18,9 +17,7 @@ const next = "https://github.com/stearz/oops-grep#next-steps"
 
 type output struct {
 	internal.Report
-	AIStatus  string   `json:"ai_status,omitempty"`
-	AIActions []string `json:"ai_actions,omitempty"`
-	Next      string   `json:"next_steps"`
+	Next string `json:"next_steps"`
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -30,9 +27,6 @@ func run(args []string, out, stderr io.Writer) int {
 	flags.SetOutput(io.Discard) // flag errors may echo arguments, so never print them.
 	project := flags.String("path", "", "also scan this project's files, to depth 3")
 	projectOnly := flags.Bool("project-only", false, "scan only the directory given by --path")
-	ai := flags.Bool("ai", false, "ask a loopback model to prioritize three reactions")
-	endpoint := flags.String("llm-url", "http://localhost:11434", "local OpenAI-compatible base URL or chat completions endpoint")
-	model := flags.String("model", "llama3.2", "model already available on the local server")
 	jsonMode := flags.Bool("json", false, "print a JSON report")
 	failOnFindings := flags.Bool("fail-on-findings", false, "exit with code 1 when potential credentials are found")
 	help := func(w io.Writer) {
@@ -54,31 +48,12 @@ func run(args []string, out, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--project-only requires --path.")
 		return 2
 	}
-	if *ai {
-		if err := internal.ValidateAI(*endpoint, *model); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 2
-		}
-	}
 	result := output{Next: next}
 	if *projectOnly {
 		result.Report = internal.ScanProject(*project)
 	} else {
 		home, _ := os.UserHomeDir()
 		result.Report = internal.Scan(home, *project)
-	}
-	if *ai {
-		if !internal.CanTriage(result.Findings) {
-			result.AIStatus = "not_needed"
-		} else {
-			actions, err := internal.Triage(context.Background(), *endpoint, *model, result.Findings)
-			if err != nil {
-				result.AIStatus = "unavailable"
-				fmt.Fprintf(stderr, "AI triage unavailable: %s. Built-in reactions are still included.\n", err)
-			} else {
-				result.AIStatus, result.AIActions = "ok", actions
-			}
-		}
 	}
 	if *jsonMode {
 		enc := json.NewEncoder(out)
@@ -137,13 +112,6 @@ func printReport(w io.Writer, r output) error {
 				fmt.Fprintf(report, "    [%s] line %d · %s · %s=%s\n", strings.ToUpper(f.Risk), f.Line, f.Category, f.Key, f.Masked)
 				fmt.Fprintf(report, "      React: %s\n", f.Reaction)
 			}
-		}
-	}
-
-	if len(r.AIActions) > 0 {
-		fmt.Fprintln(report, "\nSuggested reaction order (local model)")
-		for i, action := range r.AIActions {
-			fmt.Fprintf(report, "  %d. %s\n", i+1, action)
 		}
 	}
 

@@ -44,7 +44,7 @@ GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go build -o oops-grep .
 
 On Windows, use `go build -o oops-grep.exe .`.
 
-Paths are relative to home (`~/`) or the `--path` root (`<project>/`); lines start at 1. The text report groups findings by file, with higher-risk files first. The JSON report lists findings separately, ordered by risk, path, and line number, and includes scan counts and the next-steps link. For partial scans, `scan_issues` contains relative paths and reason codes such as `not_found` and `file_too_large`. The scanner silently skips files and directories that the current user lacks permission to access. These skips do not affect the issue count or exit code. A completed scan returns `0`, including when it reports findings. Use `--fail-on-findings` to return `1` when a completed scan finds potential credentials. Argument errors, output errors, and partial scans return `2`. Go itself prints `exit status N` on stderr when a program run with `go run` returns a nonzero code. Use the binary when a script needs the exact code. An optional model failure does not invalidate the scan or suppress built-in advice.
+Paths are relative to home (`~/`) or the `--path` root (`<project>/`); lines start at 1. The text report groups findings by file, with higher-risk files first. The JSON report lists findings separately, ordered by risk, path, and line number, and includes scan counts and the next-steps link. For partial scans, `scan_issues` contains relative paths and reason codes such as `not_found` and `file_too_large`. The scanner silently skips files and directories that the current user lacks permission to access. These skips do not affect the issue count or exit code. A completed scan returns `0`, including when it reports findings. Use `--fail-on-findings` to return `1` when a completed scan finds potential credentials. Argument errors, output errors, and partial scans return `2`. Go itself prints `exit status N` on stderr when a program run with `go run` returns a nonzero code. Use the binary when a script needs the exact code.
 
 ## What gets scanned
 
@@ -57,24 +57,11 @@ Paths are relative to home (`~/`) or the `--path` root (`<project>/`); lines sta
 
 The scan skips dotenv templates named `.env.example` or `.env.*.example`, most symlinks, common dependency directories, and agent session/log directories. Git and Kubeconfig discovery skips common application and media directories at the top level of home. A regular `.git` file marks a working tree but its metadata pointer is ignored. The scanner reads only the named Git config files and skips Git includes, config overrides from the environment, and other Git metadata. It reads up to 4 MiB per candidate, skips NUL-containing files, and counts incomplete reads. It neither scans Git history nor decrypts credential stores, decodes cloud CLI caches, or follows references out to other files. Rules are heuristics rather than full YAML, JSON, shell, or HCL parsers. Top-level Terraform state outputs marked sensitive are also flagged for review. Invalid state files still receive the line-based scan and are reported as partial. Unknown credential names, multiline values, and some Terraform state layouts can escape detection. A finding is a lead, not proof of exposure; a clean scan is not proof of absence.
 
-## Network and data handling
+## Offline operation and data handling
 
-**Default: the CLI makes no network requests.** It does not check whether tokens work, send telemetry, invoke other programs, or modify any of the scanned files. Scan trusted local directories; an OS-mounted network filesystem can generate its own network I/O when read.
+**oops-grep scans and reports entirely offline.** It reads files and writes the report locally. It makes no network requests, validates no tokens, invokes no other programs, and leaves scanned files untouched. An OS-mounted network filesystem can generate its own network I/O when read.
 
 Findings return masks made from fixed text (`****`, or e.g. `ghp_****`), not secret suffixes, hashes, or original lines. Displayed paths scrub recognized values, their decoded JSON-compatible forms, and credential-shaped strings. Field names stay intact unless the whole name matches a known value or contains a credential signature, in which case the whole name is masked. Terminal controls are escaped. Short values are matched against whole path components so ordinary paths stay readable. Local reports still include paths and field names, so treat them as sensitive metadata. Put credentials in neither filenames nor field names; unknown secrets embedded in those strings are not reliably detectable. As with other local scanners, file contents are read into process memory; this is not protection against a compromised machine or user account.
-
-### Optional AI triage
-
-Use a model you’ve already downloaded and a server you control: [Ollama API](https://docs.ollama.com/api/openai-compatibility) or [LM Studio API](https://lmstudio.ai/docs/developer/openai-compat). Don't select an Ollama cloud model or an LM Studio endpoint that requires authentication. No server, API key, or model is required for the default scan.
-
-```sh
-./oops-grep --ai --model llama3.2
-./oops-grep --ai --llm-url http://127.0.0.1:1234 --model YOUR_LOADED_MODEL
-```
-
-`--ai` permits one OpenAI-compatible chat-completions request, only when the scan finds a likely credential or a credential-like field. Endpoints must be plain HTTP on `localhost`, `127.0.0.1`, or `[::1]`, on port `11434` (Ollama) or `1234` (LM Studio). `localhost` becomes `127.0.0.1` without DNS. No environment proxies, redirects, API keys, or arbitrary endpoint paths are accepted. Use a base address, `/v1`, or `/v1/chat/completions`.
-
-The model sees only the first 50 findings’ **structural path, category, canonical key name, and risk**. For example, `~/work/customer/.env.prod` becomes `<project>/.env.*`; `PAYMENTS_PASSWORD` becomes `CREDENTIAL_FIELD`. No actual directory names, credential values, masks, or source lines are sent. The rules choose which actions apply, and the model ranks three of them. When only generic credential fields qualify, verification must come first. Public certificates or sensitive Terraform outputs alone use built-in advice. The model’s free-form text is never shown or executed. Malformed responses, unavailable servers and timeouts fall back to the rule-based advice. The client cannot control whether a local server logs, forwards, or proxies what it receives.
 
 ## React before you clean up
 
@@ -89,6 +76,6 @@ The model sees only the first 50 findings’ **structural path, category, canoni
 - **CI/CD:** Pair prevention with detection in runner workspaces, build logs, and artifacts. Start with a human-reviewed alert; automate revocation only after proving circuit breakers and recovery paths. This CLI is not a full repository or artifact scanner.
 - **Autonomous agents:** Give each agent a separate identity, short-lived access and narrow egress. Check configs and transcripts with purpose-built detection. Keep an independent kill switch and recovery credentials outside the agent’s reach.
 
-For a quick audit: start with [`main.go`](main.go) for the network opt-in, [`internal/triage.go`](internal/triage.go) for the only HTTP request, and [`internal/redact.go`](internal/redact.go) for what leaves the scanner. Rules and traversal are in [`internal/rules.go`](internal/rules.go) and [`internal/scanner.go`](internal/scanner.go).
+For a quick audit, see the detection rules in [`internal/rules.go`](internal/rules.go), file traversal in [`internal/scanner.go`](internal/scanner.go), and report redaction in [`internal/redact.go`](internal/redact.go).
 
 MIT; see [LICENSE](LICENSE).

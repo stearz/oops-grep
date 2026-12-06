@@ -75,7 +75,7 @@ func TestScanMetadataRedaction(t *testing.T) {
 		t.Fatalf("want one finding, got %d", len(r.Findings))
 	}
 	f := r.Findings[0]
-	if strings.Contains(f.Path, secret) || strings.Contains(f.aiPath, secret) || f.Masked != "****" {
+	if strings.Contains(f.Path, secret) || f.Masked != "****" {
 		t.Error("credential escaped into finding metadata")
 	}
 }
@@ -255,7 +255,7 @@ users:
 				t.Fatalf("unexpected report %+v", tc.report)
 			}
 			for i, f := range tc.report.Findings {
-				if f.Path != tc.paths[i] || f.Category != "kubernetes" || f.Risk != "high" || f.Masked != "****" || f.aiPath != "<kubeconfig>" {
+				if f.Path != tc.paths[i] || f.Category != "kubernetes" || f.Risk != "high" || f.Masked != "****" {
 					t.Errorf("unexpected finding %+v", f)
 				}
 			}

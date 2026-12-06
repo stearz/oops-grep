@@ -18,14 +18,13 @@ const maxFile = 4 << 20
 const permissionDenied = "permission_denied"
 
 type Finding struct {
-	Path          string `json:"path"`
-	Line          int    `json:"line"`
-	Category      string `json:"category"`
-	Key           string `json:"key"`
-	Risk          string `json:"risk"`
-	Masked        string `json:"masked"`
-	Reaction      string `json:"reaction"`
-	aiPath, aiKey string
+	Path     string `json:"path"`
+	Line     int    `json:"line"`
+	Category string `json:"category"`
+	Key      string `json:"key"`
+	Risk     string `json:"risk"`
+	Masked   string `json:"masked"`
+	Reaction string `json:"reaction"`
 }
 
 type ScanIssue struct {
@@ -367,7 +366,6 @@ func (s *scan) file(root *os.Root, base, name, label, profile string, optional b
 			}
 		}
 	}
-	aiPath := structuralPath(profile, filepath.Base(name))
 	add := func(line int, m match) {
 		s.remember(m.value)
 		if m.rule == postgres || m.rule == gitURL {
@@ -381,7 +379,7 @@ func (s *scan) file(root *os.Root, base, name, label, profile string, optional b
 			}
 		}
 		s.report.Findings = append(s.report.Findings, Finding{Path: path, Line: line, Category: m.rule.category, Key: strings.Clone(m.key),
-			Risk: m.rule.risk, Masked: mask(m.rule, m.value), Reaction: m.rule.reaction, aiPath: aiPath, aiKey: m.rule.key})
+			Risk: m.rule.risk, Masked: mask(m.rule, m.value), Reaction: m.rule.reaction})
 	}
 	// Check Terraform output objects before the generic line rules. A matching
 	// provider signature on the same line wins over a generic output-key match.
@@ -423,39 +421,4 @@ func (s *scan) displayPath(base, name, label string) string {
 		return label
 	}
 	return label + "/" + name
-}
-
-// Only fixed labels and filenames cross the LLM boundary: arbitrary directory
-// names, usernames, and config keys can themselves contain credentials.
-func structuralPath(profile, name string) string {
-	switch profile {
-	case "git-config":
-		return "<git>/config"
-	case "repo-env":
-		profile = "project"
-	case "kube":
-		return "<kubeconfig>"
-	case "aws":
-		return "~/.aws/credentials"
-	case "history":
-		if name == ".bash_history" {
-			return "~/.bash_history"
-		}
-		return "~/.zsh_history"
-	}
-	scope := map[string]string{"claude": "<claude>", "cursor": "<cursor>", "opencode": "<opencode>", "gcloud": "<gcloud>", "azure": "<azure>", "project": "<project>"}[profile]
-	switch name {
-	case ".env", ".envrc", "mcp.json", ".mcp.json", "terraform.tfstate", "settings.json", "opencode.json", "opencode.jsonc", "application_default_credentials.json":
-		return scope + "/" + name
-	}
-	switch {
-	case strings.HasPrefix(name, ".env."):
-		return scope + "/.env.*"
-	case strings.HasSuffix(name, ".tfvars.json"):
-		return scope + "/*.tfvars.json"
-	case strings.HasSuffix(name, ".tfvars"):
-		return scope + "/*.tfvars"
-	default:
-		return scope + "/<config>"
-	}
 }
