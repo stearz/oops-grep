@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -67,12 +69,34 @@ var actions = map[string]string{
 	"limit":       "Reduce credential scope and lifetime, then scan again to confirm the cleanup.",
 }
 
-const systemPrompt = `Prioritize reactions to local credential findings. Return only a JSON array with exactly three different IDs, ordered by priority. The allowed IDs are verify, revoke, investigate, contain, limit. For a low-risk public certificate, verify before acting. No Markdown or prose.`
+const systemPrompt = `Prioritize reactions to local credential findings. Return only a JSON array with exactly three different IDs, ordered by priority. No Markdown or prose.`
+
+// CanTriage reports whether the findings warrant model-assisted credential actions.
+func CanTriage(findings []Finding) bool {
+	return len(allowedActions(findings)) >= 3
+}
+
+func allowedActions(findings []Finding) []string {
+	hasCredentialField := false
+	for _, f := range findings {
+		switch f.Risk {
+		case "high":
+			return []string{"verify", "revoke", "investigate", "contain", "limit"}
+		case "medium":
+			hasCredentialField = hasCredentialField || f.Category == generic.category
+		}
+	}
+	if hasCredentialField {
+		return []string{"verify", "revoke", "investigate", "limit"}
+	}
+	return nil
+}
 
 // Triage sends only bounded, fixed-schema metadata to a loopback listener. The
 // response selects static text; neither response text nor error bodies are shown.
 func Triage(ctx context.Context, rawURL, model string, findings []Finding) ([]string, error) {
-	if len(findings) == 0 {
+	allowed := allowedActions(findings)
+	if len(allowed) < 3 {
 		return nil, nil
 	}
 	target, err := endpoint(rawURL)
@@ -90,11 +114,16 @@ func Triage(ctx context.Context, rawURL, model string, findings []Finding) ([]st
 	if err != nil {
 		return nil, errors.New("could not encode triage metadata")
 	}
+	prompt := systemPrompt + " The allowed IDs are " + strings.Join(allowed, ", ") + "."
+	verifyFirst := !slices.Contains(allowed, "contain")
+	if verifyFirst {
+		prompt += " Put verify first."
+	}
 	payload, err := json.Marshal(struct {
 		Model    string    `json:"model"`
 		Messages []message `json:"messages"`
 		Stream   bool      `json:"stream"`
-	}{model, []message{{"system", systemPrompt}, {"user", string(data)}}, false})
+	}{model, []message{{"system", prompt}, {"user", string(data)}}, false})
 	if err != nil {
 		return nil, errors.New("could not encode triage request")
 	}
@@ -128,15 +157,17 @@ func Triage(ctx context.Context, rawURL, model string, findings []Finding) ([]st
 	if json.Unmarshal(body, &result) != nil || len(result.Choices) == 0 || json.Unmarshal([]byte(result.Choices[0].Message.Content), &selected) != nil || len(selected) != 3 {
 		return nil, errors.New("local model did not return three action IDs")
 	}
+	if verifyFirst && selected[0] != "verify" {
+		return nil, errors.New("local model did not prioritize verification")
+	}
 	order := make([]string, 0, 3)
 	seen := make(map[string]bool, 3)
 	for _, id := range selected {
-		action, ok := actions[id]
-		if !ok || seen[id] {
+		if !slices.Contains(allowed, id) || seen[id] {
 			return nil, errors.New("local model did not return three distinct allowed actions")
 		}
 		seen[id] = true
-		order = append(order, action)
+		order = append(order, actions[id])
 	}
 	return order, nil
 }

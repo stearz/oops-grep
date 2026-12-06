@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 )
@@ -8,18 +9,21 @@ import (
 type rule struct{ category, risk, key, prefix, reaction string }
 
 var (
-	openai    = rule{"openai", "high", "OPENAI_API_KEY", "sk-", "Revoke the API key, issue a scoped replacement, and check recent usage and billing."}
-	anthropic = rule{"anthropic", "high", "ANTHROPIC_API_KEY", "sk-ant-", "Revoke the API key, issue a replacement, and review workspace usage."}
-	github    = rule{"github", "high", "GITHUB_TOKEN", "", "Revoke the token, review account or organization audit events and replace it with a narrower credential."}
-	aws       = rule{"aws", "high", "AWS_CREDENTIAL", "", "Deactivate or revoke the credential, check CloudTrail and migrate to short-lived role credentials."}
-	gcloud    = rule{"gcloud", "high", "GOOGLE_CREDENTIAL", "", "Revoke the token or service-account key and review Cloud Audit Logs; use short-lived credentials."}
-	azure     = rule{"azure", "high", "AZURE_CREDENTIAL", "", "Revoke the session or rotate the app credential, then review Entra sign-in and audit logs."}
-	kube      = rule{"kubernetes", "high", "KUBERNETES_CREDENTIAL", "", "Revoke or rotate the credential at its issuer, review Kubernetes audit logs, and refresh kubeconfigs."}
-	cert      = rule{"kubernetes", "low", "client-certificate-data", "", "An embedded certificate is usually public. Check its paired private key and expiry before deciding to rotate."}
-	postgres  = rule{"postgres", "high", "DATABASE_URL", "", "Rotate the database password, review connections, and replace the credential-bearing URL in dependent clients."}
-	bearer    = rule{"bearer", "high", "Authorization", "", "Identify the issuer, revoke the token and review requests or sessions made with it."}
-	private   = rule{"private-key", "high", "PRIVATE_KEY", "", "Replace the key and revoke its associated authorization; review use of the old key."}
-	generic   = rule{"credential", "medium", "CREDENTIAL_FIELD", "", "Confirm what the value grants, revoke or rotate if live, and check copies in logs, backups and Git history."}
+	openai      = rule{"openai", "high", "OPENAI_API_KEY", "sk-", "Revoke the API key, issue a scoped replacement, and check recent usage and billing."}
+	anthropic   = rule{"anthropic", "high", "ANTHROPIC_API_KEY", "sk-ant-", "Revoke the API key, issue a replacement, and review workspace usage."}
+	github      = rule{"github", "high", "GITHUB_TOKEN", "", "Revoke the token, review account or organization audit events and replace it with a narrower credential."}
+	aws         = rule{"aws", "high", "AWS_CREDENTIAL", "", "Deactivate or revoke the credential, check CloudTrail and migrate to short-lived role credentials."}
+	gcloud      = rule{"gcloud", "high", "GOOGLE_CREDENTIAL", "", "Revoke the token or service-account key and review Cloud Audit Logs; use short-lived credentials."}
+	azure       = rule{"azure", "high", "AZURE_CREDENTIAL", "", "Revoke the session or rotate the app credential, then review Entra sign-in and audit logs."}
+	kube        = rule{"kubernetes", "high", "KUBERNETES_CREDENTIAL", "", "Revoke or rotate the credential at its issuer, review Kubernetes audit logs, and refresh kubeconfigs."}
+	cert        = rule{"kubernetes", "low", "client-certificate-data", "", "An embedded certificate is usually public. Check its paired private key and expiry before deciding to rotate."}
+	postgres    = rule{"postgres", "high", "DATABASE_URL", "", "Rotate the database password, review connections, and replace the credential-bearing URL in dependent clients."}
+	bearer      = rule{"bearer", "high", "Authorization", "", "Identify the issuer, revoke the token and review requests or sessions made with it."}
+	private     = rule{"private-key", "high", "PRIVATE_KEY", "", "Replace the key and revoke its associated authorization; review use of the old key."}
+	tfSensitive = rule{"terraform-sensitive", "medium", "SENSITIVE_OUTPUT", "", "Check what the sensitive output contains and who can read the state. If it contains a live credential, rotate it at the issuer and restrict access to state and backups."}
+	gitURL      = rule{"git-credential", "high", "GIT_URL", "", "Verify the credential in the Git URL, rotate it if live, and use a credential helper or SSH for Git authentication."}
+	gitHeader   = rule{"git-credential", "high", "GIT_AUTH_HEADER", "", "Verify the credential in the Git HTTP header, rotate it if live, and remove the inline header from Git configuration."}
+	generic     = rule{"credential", "medium", "CREDENTIAL_FIELD", "", "Confirm what the value grants, revoke or rotate if live, and check copies in logs, backups and Git history."}
 )
 
 type signature struct {
@@ -36,11 +40,15 @@ var signatures = []signature{
 	{regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`), aws},
 }
 
+var gitConfigSignatures = []signature{
+	{regexp.MustCompile(`(?i)\bhttps?://[^\s:/@"'<>]+:[^\s/@"'<>]+@[^\s"'<>\]]+`), gitURL},
+	{regexp.MustCompile(`(?i)^[\t ]*extraheader[\t ]*=[\t ]*"?authorization:[\t ]*(?:basic|bearer)[\t ]+([-a-zA-Z0-9._~+/=%]+)`), gitHeader},
+}
+
 const valuePattern = `("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"',;{}\[\]#]+)`
 
 var assignment = regexp.MustCompile(`["']?([a-zA-Z_][a-zA-Z0-9_.-]*)["']?[\t ]*[:=][\t ]*` + valuePattern)
 var exports = regexp.MustCompile(`\bexport[\t ]+([a-zA-Z_][a-zA-Z0-9_]*)=` + valuePattern)
-var tfOutput = regexp.MustCompile(`"([a-zA-Z_][a-zA-Z0-9_.-]*)"\s*:\s*\{\s*(?:"sensitive"\s*:\s*(?:true|false)\s*,\s*)?"value"\s*:\s*` + valuePattern)
 
 var normalizeKey = strings.NewReplacer("-", "_", ".", "_")
 
@@ -104,7 +112,7 @@ type match struct {
 	start, end int
 }
 
-func matches(line, target string) []match {
+func matches(line, target string, remember func(string)) []match {
 	var found []match
 	var occupied []bool
 	add := func(m match) {
@@ -124,15 +132,21 @@ func matches(line, target string) []match {
 		}
 		found = append(found, m)
 	}
-	for _, sig := range signatures {
-		if target == "history" && sig.rule != bearer {
-			continue
-		}
-		for _, idx := range sig.re.FindAllStringSubmatchIndex(line, -1) {
-			start, end := idx[len(idx)-2], idx[len(idx)-1]
-			add(match{sig.rule, sig.rule.key, line[start:end], start, end})
+	addSignatures := func(rules []signature) {
+		for _, sig := range rules {
+			if target == "history" && sig.rule != bearer {
+				continue
+			}
+			for _, idx := range sig.re.FindAllStringSubmatchIndex(line, -1) {
+				start, end := idx[len(idx)-2], idx[len(idx)-1]
+				add(match{sig.rule, sig.rule.key, line[start:end], start, end})
+			}
 		}
 	}
+	if target == "git-config" {
+		addSignatures(gitConfigSignatures)
+	}
+	addSignatures(signatures)
 	pattern := assignment
 	if target == "history" {
 		pattern = exports
@@ -143,6 +157,16 @@ func matches(line, target string) []match {
 			continue
 		}
 		if m, ok := assigned(line, idx, target); ok {
+			if !placeholder(m.value) {
+				// Keep the entire recognized value even when a signature wins the finding.
+				remember(m.value)
+				if line[idx[4]] == '"' && strings.ContainsRune(m.value, '\\') {
+					var decoded string
+					if json.Unmarshal([]byte(line[idx[4]:idx[5]]), &decoded) == nil {
+						remember(decoded)
+					}
+				}
+			}
 			add(m)
 		}
 	}

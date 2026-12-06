@@ -72,6 +72,8 @@ func TestTriageLoopbackContract(t *testing.T) {
 		case 2:
 			w.Header().Set("Location", "/must-not-follow")
 			w.WriteHeader(http.StatusTemporaryRedirect)
+		case 3:
+			io.WriteString(w, `{"choices":[{"message":{"content":"[\"revoke\",\"verify\",\"investigate\"]"}}]}`)
 		default:
 			io.WriteString(w, `{"choices":[{"message":{"content":"[\"fake-raw-secret\",\"verify\",\"revoke\"]"}}]}`)
 		}
@@ -92,7 +94,24 @@ func TestTriageLoopbackContract(t *testing.T) {
 	if steps, err = Triage(context.Background(), raw, "test-model", report.Findings); err == nil || len(steps) != 0 || requests.Load() != 2 {
 		t.Error("redirect not rejected")
 	}
-	if steps, err = Triage(context.Background(), raw, "test-model", report.Findings); err == nil || len(steps) != 0 || strings.Contains(err.Error(), "fake-raw-secret") || requests.Load() != 3 {
+	if steps, err = Triage(context.Background(), raw, "test-model", report.Findings); err == nil || len(steps) != 0 || requests.Load() != 3 {
+		t.Error("generic credential actions must start with verification")
+	}
+	if steps, err = Triage(context.Background(), raw, "test-model", report.Findings); err == nil || len(steps) != 0 || strings.Contains(err.Error(), "fake-raw-secret") || requests.Load() != 4 {
 		t.Error("arbitrary model content not safely rejected")
+	}
+}
+
+func TestTriageKeepsCertificateAndSensitiveOutputAdviceLocal(t *testing.T) {
+	root := t.TempDir()
+	fixture(t, root, ".kube/config", "client-certificate-data: fixture-certificate")
+	fixture(t, root, "projects/demo/terraform.tfstate", `{"outputs":{"service_value":{"value":"fixture-value","sensitive":true}}}`)
+	report := Scan(root, "")
+	if len(report.Findings) != 2 || CanTriage(report.Findings) {
+		t.Fatalf("want two findings that need only built-in advice, got %+v", report)
+	}
+	actions, err := Triage(context.Background(), "unused", "test-model", report.Findings)
+	if err != nil || len(actions) != 0 {
+		t.Fatal("certificate and sensitive output findings should skip model triage")
 	}
 }
